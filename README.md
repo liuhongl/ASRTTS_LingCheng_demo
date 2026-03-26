@@ -177,11 +177,6 @@ pytest tests/
 
 ---
 
-## 技术调研报告（可打印 PDF，非本 README）
-
-与**安装/启动说明**无关的独立调研文档：**[`docs/research-survey-report.html`](docs/research-survey-report.html)**（ASR/TTS、LLM/对话管理、TEN / LiveKit / Pipecat 等对照）。用浏览器打开 → **打印 → 另存为 PDF**。
-
----
 
 ## 许可证与致谢
 
