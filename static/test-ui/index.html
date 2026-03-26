@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>外呼语音 Agent · 测试台</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <nav
+      class="top-nav"
+      style="
+        background: #fff;
+        border-bottom: 1px solid #e2e8f0;
+        padding: 0.65rem 1.25rem;
+        margin: -1.5rem -1.25rem 1.25rem;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 1.25rem;
+        align-items: center;
+        font-size: 0.9rem;
+      "
+      aria-label="站内导航"
+    >
+      <strong style="margin-right: auto">ASRTTS 调试工具</strong>
+      <a href="/test-ui/">外呼测试台</a>
+      <span style="color: #e2e8f0">|</span>
+      <a href="/chat-ui/">多轮文本对话</a>
+      <span style="color: #e2e8f0">|</span>
+      <a href="/voice-sim-ui/">对话模拟</a>
+      <span style="color: #e2e8f0">|</span>
+      <a href="/docs" target="_blank" rel="noopener">OpenAPI</a>
+    </nav>
+    <div class="page">
+      <header class="page-head">
+        <h1>外呼语音 Agent 测试台</h1>
+        <p class="sub">
+          通过浏览器调用本服务的 REST API，按步骤自检环境并发起测试外呼。需要<strong>模拟多轮对话</strong>（语音/键盘、一呼一应）请打开
+          <a href="/voice-sim-ui/">对话模拟</a>；纯文字调试打开
+          <a href="/chat-ui/">多轮文本对话</a>。完整接口说明见
+          <a href="/docs" target="_blank" rel="noopener">OpenAPI 文档</a>。
+        </p>
+      </header>
+
+      <section class="panel" aria-labelledby="guide-title">
+        <div class="panel-header" id="guide-title">
+          <span>使用引导</span>
+          <span class="badge">请先读</span>
+        </div>
+        <div class="panel-body">
+          <ol class="guide-steps">
+            <li>
+              <strong>准备 LiveKit 与 SIP</strong>
+              <p>
+                在 <code>.env</code> 中配置 <code>LIVEKIT_URL</code>、密钥、<code>SIP_OUTBOUND_TRUNK_ID</code>（出站
+                Trunk）。运营商号码会产生真实通话费用，请使用测试号并遵守合规要求。
+              </p>
+            </li>
+            <li>
+              <strong>同时运行两个进程</strong>
+              <p>
+                终端 A：<span class="mono">python src/agent/voice_agent.py dev</span>（Worker）；
+                终端 B：<span class="mono">uvicorn src.api.server:app --host 0.0.0.0 --port 8080</span>（本
+                API）。Docker 用户请确认 <code>worker</code> 与 <code>api</code> 均已启动。
+              </p>
+            </li>
+            <li>
+              <strong>核对 Agent 名称</strong>
+              <p>
+                <code>LIVEKIT_AGENT_NAME</code> 必须与 Worker 代码里
+                <code>@server.rtc_session(agent_name=...)</code> 一致，否则调度不到语音会话。
+              </p>
+            </li>
+            <li>
+              <strong>在本页自检并外呼</strong>
+              <p>
+                先点「检查 API」，再选场景、填 E.164 号码，提交后可用「查询状态」「挂断」联调。列表与状态来自当前
+                API 进程内存，重启后会清空。
+              </p>
+            </li>
+          </ol>
+
+          <div class="callout">
+            <strong>提示：</strong>若浏览器不是通过本服务地址打开（例如直接打开本地文件），会因跨域无法调用
+            API。请使用 <span class="mono">http://本机:端口/test-ui/</span> 访问。
+          </div>
+
+          <details class="guide-block">
+            <summary>环境变量速查（与 .env.example 一致）</summary>
+            <div class="inner">
+              直连语音管线需 <code>DEEPGRAM_API_KEY</code>、<code>OPENAI_API_KEY</code>（<code>VOICE_PIPELINE_MODE=direct</code>）。切换
+              Inference 时改为 <code>livekit_inference</code> 并填写对应变量。
+            </div>
+          </details>
+          <details class="guide-block">
+            <summary>号码格式说明</summary>
+            <div class="inner">
+              使用 E.164，例如中国大陆 <code>+8613800138000</code>。错误格式可能导致 SIP 侧拒呼。
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="check-title">
+        <div class="panel-header" id="check-title">环境与连接</div>
+        <div class="panel-body">
+          <div class="row">
+            <button type="button" class="primary" id="btn-health">检查 API（GET /health）</button>
+            <span id="health-pill" class="status-pill wait">未检测</span>
+            <button type="button" class="secondary" id="btn-scenarios">重新加载场景列表</button>
+          </div>
+          <p class="hint">场景列表来自 <span class="mono">GET /api/scenarios</span>，与后端 <code>prompts.SCENARIO_TEMPLATES</code> 同步。</p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="call-title">
+        <div class="panel-header" id="call-title">发起外呼</div>
+        <div class="panel-body">
+          <form id="form-call">
+            <div>
+              <label class="field-label" for="phone">被叫号码（E.164）</label>
+              <p class="hint">必填。示例：<code>+8613800138000</code>。</p>
+              <input
+                id="phone"
+                name="phone"
+                type="tel"
+                inputmode="tel"
+                autocomplete="tel"
+                placeholder="+8613800138000"
+                required
+              />
+            </div>
+            <div style="margin-top: 1rem">
+              <label class="field-label" for="scenario">对话场景</label>
+              <p class="hint">影响系统提示词风格；未知键会回退为 default。</p>
+              <select id="scenario" name="scenario"></select>
+            </div>
+            <div style="margin-top: 1rem">
+              <label class="field-label" for="extra">业务补充说明（可选）</label>
+              <p class="hint">追加到系统提示，例如活动名称、截止时间；适合单次外呼临时说明。</p>
+              <textarea id="extra" name="extra" placeholder="例如：提醒用户明天 10:00 参加线上评审会。"></textarea>
+            </div>
+            <div style="margin-top: 1rem">
+              <label class="field-label" for="attributes">自定义 metadata（可选 JSON 对象）</label>
+              <p class="hint">将原样写入 Job metadata。留空则不传。必须是合法 JSON 对象，例如 <code>{"order_id":"A001"}</code>。</p>
+              <textarea id="attributes" class="mono" placeholder='{"campaign":"spring_sale"}'></textarea>
+            </div>
+            <div class="row" style="margin-top: 1.25rem">
+              <button type="submit" class="primary">POST /api/call 发起外呼</button>
+            </div>
+          </form>
+          <p class="hint" style="margin-top: 1rem">最近一次响应：</p>
+          <pre id="last-response" class="json-out" aria-live="polite">（尚无）</pre>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="ops-title">
+        <div class="panel-header" id="ops-title">呼叫运维</div>
+        <div class="panel-body">
+          <div>
+            <label class="field-label" for="call-id">call_id</label>
+            <p class="hint">发起外呼成功后会自动填入；也可从下方列表点「填入」。</p>
+            <input id="call-id" type="text" class="mono" placeholder="uuid" autocomplete="off" />
+          </div>
+          <div class="row" style="margin-top: 1rem">
+            <button type="button" class="secondary" id="btn-status">查询状态</button>
+            <button type="button" class="danger" id="btn-hangup">挂断</button>
+            <label class="checkbox-row">
+              <input type="checkbox" id="poll-toggle" />
+              自动每 3 秒刷新状态
+            </label>
+          </div>
+          <p class="hint">状态 JSON（<span class="mono">GET /api/call/{id}/status</span>）：</p>
+          <pre id="status-json" class="json-out" aria-live="polite">（点击查询状态）</pre>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="list-title">
+        <div class="panel-header" id="list-title">当前进程呼叫列表</div>
+        <div class="panel-body">
+          <div class="row">
+            <button type="button" class="secondary" id="btn-list">GET /api/calls 刷新列表</button>
+          </div>
+          <div style="overflow-x: auto; margin-top: 0.75rem">
+            <table class="data" aria-label="呼叫列表">
+              <thead>
+                <tr>
+                  <th>call_id</th>
+                  <th>status</th>
+                  <th>号码</th>
+                  <th>场景</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="calls-body">
+                <tr>
+                  <td colspan="5" style="color: var(--muted)">点击「刷新列表」加载</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <footer class="foot">ASRTTS_LingCheng · 测试页仅用于联调，请勿对生产号码批量拨打</footer>
+    </div>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

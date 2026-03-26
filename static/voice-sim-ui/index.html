@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>对话模拟 · 语音 / 文字</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <nav class="top-nav" aria-label="导航">
+      <strong>ASRTTS 调试工具</strong>
+      <a href="/test-ui/">外呼测试台</a>
+      <span>|</span>
+      <a href="/chat-ui/">文本对话</a>
+      <span>|</span>
+      <a href="/voice-sim-ui/">对话模拟</a>
+      <span>|</span>
+      <a href="/docs" target="_blank" rel="noopener">OpenAPI</a>
+    </nav>
+
+    <div class="page">
+      <h1>对话模拟（自动通话 + 手动录音 + 键盘）</h1>
+      <p class="sub">
+        支持<strong>自动听话</strong>（像打电话：说完停顿即提交）、传统点按录音、以及键盘输入；共用多轮上下文与
+        OpenAI 转写 / Chat / TTS。
+      </p>
+
+      <div class="steps">
+        <strong>像打电话：</strong>点<strong>「开始通话（自动听）」</strong>后，无需再按停止——检测到你在说话会录音，<strong>停顿约 1 秒</strong>后自动转写、模型回复并播音；播完会短暂冷却再继续听。
+        <strong>建议戴耳机</strong>，否则扬声器声音容易被麦克风当成你在说话。若环境嘈杂，可在浏览器控制台设置 <code>window.__VOICE_THRESH = 0.04</code>（默认约 0.028）提高触发门槛。
+      </div>
+
+      <section class="panel">
+        <div class="ph">系统提示与场景</div>
+        <div class="pb">
+          <label for="scenario-preset">场景预设（与外呼 / chat-ui 一致）</label>
+          <p class="hint">选择后自动填入下方系统提示，仍可手动改。</p>
+          <select id="scenario-preset">
+            <option value="custom">— 自定义 —</option>
+          </select>
+          <label for="system-prompt" style="margin-top: 0.85rem">系统提示词</label>
+          <p class="hint">留空则使用服务端默认外呼助手提示。</p>
+          <textarea id="system-prompt" placeholder="例如：你是外呼专员，用简短普通话……"></textarea>
+          <label for="lang" style="margin-top: 0.75rem">语音转写语言代码</label>
+          <input id="lang" type="text" value="zh" style="max-width: 100px" />
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph">模拟对话</div>
+        <div class="pb">
+          <div class="phase-bar" id="phase-bar" aria-hidden="true">
+            <span class="phase" data-p="idle">空闲</span>
+            <span class="phase" data-p="rec">录音</span>
+            <span class="phase" data-p="asr">转写</span>
+            <span class="phase" data-p="llm">推理</span>
+            <span class="phase" data-p="tts">播音</span>
+          </div>
+
+          <label>对话记录</label>
+          <div class="thread-wrap" id="thread-wrap" role="log" aria-live="polite">
+            <div class="thread-empty" id="thread-empty">还没有消息。下面发语音或文字开始。</div>
+            <div id="thread" style="display: none"></div>
+          </div>
+
+          <div class="row-check">
+            <label><input type="checkbox" id="edit-before-send" /> 语音识别后先校对再发送（自动通话建议关闭）</label>
+            <label><input type="checkbox" id="play-tts" checked /> 助手回复用语音播放</label>
+          </div>
+
+          <div class="preview-panel" id="preview-panel">
+            <label for="preview-text">本句识别结果（可修改）</label>
+            <textarea id="preview-text" rows="3"></textarea>
+            <div class="actions">
+              <button type="button" class="primary" id="btn-preview-send">确认并生成本轮回复</button>
+              <button type="button" class="secondary" id="btn-preview-cancel">取消</button>
+            </div>
+          </div>
+
+          <label style="margin-top: 0.5rem">方式一 · 自动通话（像打电话）</label>
+          <p class="hint">与下面「手动录音」二选一；通话进行中会暂停手动录音按钮。</p>
+          <div class="flow">
+            <button type="button" class="primary auto-call" id="btn-auto-call">开始通话（自动听）</button>
+            <button type="button" class="secondary" id="btn-replay" disabled>重播上一句助手语音</button>
+          </div>
+
+          <label style="margin-top: 0.85rem">方式二 · 手动录音（点按停止）</label>
+          <div class="flow">
+            <button type="button" class="record" id="btn-record">开始说话（录音）</button>
+          </div>
+
+          <label style="margin-top: 0.75rem">方式三 · 键盘一轮（模拟用户打字）</label>
+          <p class="hint">不经过麦克风，直接把下面内容当作「用户一句」送进同一对话历史。</p>
+          <div class="text-round">
+            <textarea id="text-input" placeholder="输入你要模拟的用户话…（Enter 发送，Shift+Enter 换行）" rows="2"></textarea>
+            <button type="button" class="primary" id="btn-send-text">发送文字</button>
+          </div>
+
+          <div class="flow" style="margin-top: 0.75rem">
+            <button type="button" class="secondary" id="btn-clear">清空整段对话</button>
+          </div>
+          <p class="log" id="status-log">加载配置…</p>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="ph">与真外呼的关系</div>
+        <div class="pb hint" style="margin: 0">
+          <p>
+            真电话仍走 LiveKit Worker。<code>STT_PROVIDER=openai</code>、<code>VOICE_STRICT_TURNS=true</code> 可与本页话术对齐。
+          </p>
+        </div>
+      </section>
+    </div>
+    <div id="toast"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

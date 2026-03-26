@@ -1,0 +1,22 @@
+# API 与 Worker 共享同一镜像，通过命令区分角色。
+# LiveKit Server 本身建议使用 LiveKit Cloud 或按官方文档单独部署，此处不内置。
+
+services:
+  api:
+    build: .
+    command: >
+      uvicorn src.api.server:app
+      --host 0.0.0.0
+      --port 8080
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "src/agent/voice_agent.py", "dev"]
+    env_file:
+      - .env
+    restart: unless-stopped
