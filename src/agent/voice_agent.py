@@ -45,14 +45,30 @@ _settings_snapshot = get_settings()
 
 
 def _build_llm(settings: Any) -> Any:
-    """根据配置构造 LLM：直连 OpenAI 或 LiveKit Inference。"""
+    """根据配置构造 LLM：千问 DashScope（默认）、直连 OpenAI 或 LiveKit Inference。"""
     if settings.voice_pipeline_mode == "livekit_inference":
         return inference.LLM(settings.livekit_inference_llm)
-    from livekit.plugins import openai
 
-    return openai.LLM(
+    from livekit.plugins import openai as openai_plugin
+
+    if settings.llm_provider == "qianwen":
+        if not settings.dashscope_api_key:
+            raise RuntimeError("LLM_PROVIDER=qianwen 时需要配置 DASHSCOPE_API_KEY")
+        return openai_plugin.LLM(
+            model=settings.dashscope_llm_model,
+            api_key=settings.dashscope_api_key,
+            base_url=settings.dashscope_base_url,
+            timeout=30.0,
+            max_retries=2,
+        )
+
+    if not settings.openai_api_key:
+        raise RuntimeError("LLM_PROVIDER=openai 时需要配置 OPENAI_API_KEY")
+
+    return openai_plugin.LLM(
         model=settings.openai_llm_model,
         api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url or None,
         timeout=30.0,
         max_retries=2,
     )

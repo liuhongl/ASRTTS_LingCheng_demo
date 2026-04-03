@@ -12,6 +12,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+
 class Settings(BaseSettings):
     """应用与 Worker 共用配置（读取 .env 与环境变量）。"""
 
@@ -48,6 +49,9 @@ class Settings(BaseSettings):
     # 留空则使用官方 api.openai.com；兼容 DeepSeek 等 OpenAI 格式网关
     openai_base_url: str | None = Field(None, alias="OPENAI_BASE_URL")
     openai_llm_model: str = Field("gpt-4o-mini", alias="OPENAI_LLM_MODEL")
+
+    # LLM 提供方：openai 或 qianwen（阿里云百炼 DashScope 千问）
+    llm_provider: Literal["openai", "qianwen"] = Field("qianwen", alias="LLM_PROVIDER")
     openai_tts_model: str = Field("gpt-4o-mini-tts", alias="OPENAI_TTS_MODEL")
     # nova / shimmer 等通常比 alloy 略偏「有温度」，可按账号可用音色列表调整
     openai_tts_voice: str = Field("nova", alias="OPENAI_TTS_VOICE")
@@ -63,6 +67,33 @@ class Settings(BaseSettings):
         "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc",
         alias="LIVEKIT_INFERENCE_TTS_VOICE",
     )
+
+    # TTS 提供方：openai 或 qianwen（阿里云百炼 DashScope CosyVoice）
+    tts_provider: Literal["openai", "qianwen"] = Field("qianwen", alias="TTS_PROVIDER")
+
+    # 千问（DashScope）通用配置——LLM 与 TTS 共用同一 API Key
+    dashscope_api_key: str | None = Field(None, alias="DASHSCOPE_API_KEY")
+    # DashScope LLM 接口地址；中国内地换成 https://dashscope.aliyuncs.com/compatible-mode/v1
+    dashscope_base_url: str = Field(
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        alias="DASHSCOPE_BASE_URL",
+    )
+    # DashScope TTS WebSocket 地址；中国内地换成 wss://dashscope.aliyuncs.com/api-ws/v1/inference
+    dashscope_tts_ws_url: str = Field(
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference",
+        alias="DASHSCOPE_TTS_WS_URL",
+    )
+    # 千问 LLM 模型：qwen-turbo（快速）/ qwen-plus（均衡）/ qwen-max（高质量）
+    dashscope_llm_model: str = Field("qwen-plus", alias="DASHSCOPE_LLM_MODEL")
+
+    # 千问 TTS（DashScope CosyVoice）配置
+    # 推荐模型：cosyvoice-v3-flash（快速）/ cosyvoice-v3-plus（高质量）
+    dashscope_tts_model: str = Field("cosyvoice-v3-flash", alias="DASHSCOPE_TTS_MODEL")
+    # 音色参考：https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list
+    # 常用中文音色：longhua（女）/ longanyang（男）/ zhiqi（女）/ zhichu（女）
+    dashscope_tts_voice: str = Field("longhua", alias="DASHSCOPE_TTS_VOICE")
+    # DashScope TTS 语速（0.5–2.0）；1.0 为标准速率
+    dashscope_tts_speed: float = Field(1.2, ge=0.5, le=2.0, alias="DASHSCOPE_TTS_SPEED")
 
     api_host: str = Field("0.0.0.0", alias="API_HOST")
     api_port: int = Field(8080, alias="API_PORT")
@@ -85,8 +116,20 @@ class Settings(BaseSettings):
         missing: list[str] = []
         if self.stt_provider == "deepgram" and not self.deepgram_api_key:
             missing.append("DEEPGRAM_API_KEY")
-        if not self.openai_api_key:
-            missing.append("OPENAI_API_KEY")
+        # LLM 密钥
+        if self.llm_provider == "qianwen":
+            if not self.dashscope_api_key:
+                missing.append("DASHSCOPE_API_KEY (LLM)")
+        else:
+            if not self.openai_api_key:
+                missing.append("OPENAI_API_KEY")
+        # TTS 密钥（qianwen 时复用 DASHSCOPE_API_KEY，已在 LLM 段检测）
+        if self.tts_provider == "qianwen" and self.llm_provider != "qianwen":
+            if not self.dashscope_api_key:
+                missing.append("DASHSCOPE_API_KEY (TTS)")
+        elif self.tts_provider == "openai" and self.llm_provider != "openai":
+            if not self.openai_api_key:
+                missing.append("OPENAI_API_KEY (TTS)")
         if missing:
             raise RuntimeError(
                 "VOICE_PIPELINE_MODE=direct 时需要配置: " + ", ".join(missing)

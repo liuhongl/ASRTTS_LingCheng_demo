@@ -1,5 +1,5 @@
 """
-语音合成（TTS）配置：OpenAI TTS 直连或 LiveKit Inference（如 Cartesia）。
+语音合成（TTS）配置：千问 CosyVoice（默认）、OpenAI TTS 直连或 LiveKit Inference（如 Cartesia）。
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ def build_tts(settings: Settings) -> Any:
     """
     构造 TTS 实例。
 
-    OpenAI `gpt-4o-mini-tts` 等模型可通过 instructions 控制语气；中文播报需提示“用普通话”。
+    TTS_PROVIDER=qianwen（默认）：使用阿里云百炼 DashScope CosyVoice，
+    经 OpenAI 兼容接口接入，无需更换 LiveKit 插件。
+    TTS_PROVIDER=openai：使用 OpenAI TTS，支持 instructions 控制语气。
     """
     if settings.voice_pipeline_mode == "livekit_inference":
         return inference.TTS(
@@ -23,12 +25,23 @@ def build_tts(settings: Settings) -> Any:
             voice=settings.livekit_inference_tts_voice,
         )
 
+    from livekit.plugins import openai as openai_plugin
+
+    if settings.tts_provider == "qianwen":
+        if not settings.dashscope_api_key:
+            raise RuntimeError("TTS_PROVIDER=qianwen 时需要配置 DASHSCOPE_API_KEY")
+        return openai_plugin.TTS(
+            model=settings.dashscope_tts_model,
+            voice=settings.dashscope_tts_voice,
+            speed=settings.dashscope_tts_speed,
+            api_key=settings.dashscope_api_key,
+            base_url=settings.dashscope_base_url,
+        )
+
     if not settings.openai_api_key:
-        raise RuntimeError("direct 模式需要配置 OPENAI_API_KEY")
+        raise RuntimeError("TTS_PROVIDER=openai 时需要配置 OPENAI_API_KEY")
 
-    from livekit.plugins import openai
-
-    return openai.TTS(
+    return openai_plugin.TTS(
         model=settings.openai_tts_model,
         voice=settings.openai_tts_voice,
         speed=settings.openai_tts_speed,

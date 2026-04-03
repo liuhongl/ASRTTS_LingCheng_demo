@@ -1,5 +1,6 @@
 """
-文本多轮对话 Playground：走 OpenAI Chat Completions 兼容接口，便于调试系统提示词与话术。
+文本多轮对话 Playground：走 Chat Completions 兼容接口，便于调试系统提示词与话术。
+LLM 提供方由 LLM_PROVIDER 控制：qianwen（千问 DashScope，默认）或 openai。
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ class ChatTurnRequest(BaseModel):
         description="系统提示词；为空则使用服务端默认外呼助手提示（与语音 Agent 基础规则一致）",
     )
     messages: list[ChatTurnMessage] = Field(..., min_length=1)
-    model: str | None = Field(None, description="覆盖默认 OPENAI_LLM_MODEL")
+    model: str | None = Field(None, description="覆盖默认 LLM 模型")
 
     @field_validator("messages")
     @classmethod
@@ -96,12 +97,27 @@ async def _openai_chat_completion(
         raise HTTPException(status_code=502, detail="模型响应格式异常") from exc
 
 
+def _llm_credentials() -> tuple[str, str, str]:
+    """返回 (base_url, api_key, model) 根据当前 LLM_PROVIDER。"""
+    s = get_settings()
+    if s.llm_provider == "qianwen":
+        return s.dashscope_base_url, s.dashscope_api_key or "", s.dashscope_llm_model
+    return (
+        (s.openai_base_url or "https://api.openai.com/v1").rstrip("/"),
+        s.openai_api_key or "",
+        s.openai_llm_model,
+    )
+
+
 @router.get("/config")
 async def chat_config() -> dict[str, str | bool]:
     s = get_settings()
+    _, _, default_model = _llm_credentials()
     return {
-        "default_model": s.openai_llm_model,
+        "llm_provider": s.llm_provider,
+        "default_model": default_model,
         "openai_configured": bool(s.openai_api_key and s.openai_api_key.strip()),
+        "dashscope_configured": bool(s.dashscope_api_key and s.dashscope_api_key.strip()),
     }
 
 
@@ -120,13 +136,16 @@ async def system_preset(scenario_key: str) -> dict[str, str]:
 @router.post("/turn", response_model=ChatTurnResponse)
 async def chat_turn(body: ChatTurnRequest) -> ChatTurnResponse:
     s = get_settings()
-    if not s.openai_api_key or not s.openai_api_key.strip():
+    base_url, api_key, default_model = _llm_credentials()
+
+    if not api_key.strip():
+        key_name = "DASHSCOPE_API_KEY" if s.llm_provider == "qianwen" else "OPENAI_API_KEY"
         raise HTTPException(
             status_code=503,
-            detail="未配置 OPENAI_API_KEY，无法使用文本对话 Playground",
+            detail=f"未配置 {key_name}，无法使用文本对话 Playground",
         )
 
-    model = (body.model or s.openai_llm_model).strip()
+    model = (body.model or default_model).strip()
     system_text = body.system_prompt
     if system_text is None or not system_text.strip():
         system_text = build_system_prompt("default", None)
@@ -135,11 +154,10 @@ async def chat_turn(body: ChatTurnRequest) -> ChatTurnResponse:
     for m in body.messages:
         openai_messages.append({"role": m.role, "content": m.content.strip()})
 
-    base = s.openai_base_url or "https://api.openai.com/v1"
     try:
         content = await _openai_chat_completion(
-            api_key=s.openai_api_key,
-            base_url=base,
+            api_key=api_key,
+            base_url=base_url,
             model=model,
             openai_messages=openai_messages,
         )

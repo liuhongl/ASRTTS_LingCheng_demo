@@ -26,11 +26,12 @@
     chunks: [],
     stream: null,
     lastTtsUrl: null,
+    lastTtsBuf: null,   // ArrayBuffer，供 AudioContext 重播使用
     lastAssistantText: "",
     busy: false,
     autoCallActive: false,
     vadTimer: null,
-    audioCtx: null,
+    audioCtx: null,     // 同时用于 VAD 和 TTS 播放
     vadAnalyser: null,
     autoStream: null,
     autoRecorder: null,
@@ -40,6 +41,40 @@
     cooldownUntil: 0,
     skipNextAutoBlob: false,
   };
+
+  /**
+   * 确保 AudioContext 已创建并处于运行态。
+   * 浏览器自动播放策略要求在用户手势内调用，应在每个按钮 click 处理器最开始调用一次。
+   */
+  function ensureAudioCtx() {
+    if (!state.audioCtx) {
+      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (state.audioCtx.state === "suspended") {
+      state.audioCtx.resume().catch(function () {});
+    }
+    return state.audioCtx;
+  }
+
+  /**
+   * 用 AudioContext 解码并播放 ArrayBuffer 音频，绕过浏览器自动播放限制。
+   * 返回一个 Promise，解析为拥有 addEventListener("ended") 接口的播放句柄。
+   */
+  async function playBufferViaCtx(ctx, arrayBuffer) {
+    // decodeAudioData 会转移（detach）传入的 Buffer，需先复制一份
+    var audioBuf = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    var source = ctx.createBufferSource();
+    source.buffer = audioBuf;
+    source.connect(ctx.destination);
+    source.start(0);
+    // 返回兼容 waitAudioEnded 的句柄
+    return {
+      addEventListener: function (event, fn) {
+        if (event === "ended") source.onended = fn;
+        if (event === "error") { /* AudioContext 播放一般不触发 error */ }
+      },
+    };
+  }
 
   function toast(msg, ok) {
     const t = $("#toast");
@@ -160,6 +195,7 @@
       URL.revokeObjectURL(state.lastTtsUrl);
       state.lastTtsUrl = null;
     }
+    state.lastTtsBuf = null;
   }
 
   async function playTts(assistantText) {
@@ -174,11 +210,22 @@
       throw new Error(errTxt || "TTS 失败");
     }
     var buf = await sp.arrayBuffer();
+    state.lastTtsBuf = buf;
     state.lastTtsUrl = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
-    var audio = new Audio(state.lastTtsUrl);
-    await audio.play();
+
+    var handle;
+    var ctx = state.audioCtx;
+    if (ctx) {
+      // 优先用 AudioContext 解码播放，绕过浏览器自动播放策略
+      handle = await playBufferViaCtx(ctx, buf);
+    } else {
+      // 降级：直接用 Audio 元素（需要在用户手势很近处调用才不被拦截）
+      var audio = new Audio(state.lastTtsUrl);
+      await audio.play();
+      handle = audio;
+    }
     $("#btn-replay").disabled = false;
-    return audio;
+    return handle;
   }
 
   function waitAudioEnded(audio) {
@@ -432,7 +479,7 @@
 
     try {
       setPhase("asr");
-      $("#status-log").textContent = "OpenAI 转写中…";
+      $("#status-log").textContent = "转写中…";
       var fd = new FormData();
       fd.append("file", blob, "utterance.webm");
       fd.append("language", $("#lang").value.trim() || "zh");
@@ -498,6 +545,7 @@
   });
 
   $("#btn-record").addEventListener("click", async function () {
+    ensureAudioCtx();
     if (state.autoCallActive) {
       toast("请先「结束通话」再用手动录音", false);
       return;
@@ -556,6 +604,7 @@
   }
 
   $("#btn-auto-call").addEventListener("click", async function () {
+    ensureAudioCtx();
     if (state.autoCallActive) {
       stopAutoCallInternal();
       $("#status-log").textContent = "已结束通话。";
@@ -571,10 +620,10 @@
 
     try {
       state.autoStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      await state.audioCtx.resume();
-      var srcN = state.audioCtx.createMediaStreamSource(state.autoStream);
-      state.vadAnalyser = state.audioCtx.createAnalyser();
+      // 复用 ensureAudioCtx 创建的 AudioContext（而非重新创建）
+      var ctx = ensureAudioCtx();
+      var srcN = ctx.createMediaStreamSource(state.autoStream);
+      state.vadAnalyser = ctx.createAnalyser();
       state.vadAnalyser.fftSize = 1024;
       srcN.connect(state.vadAnalyser);
 
@@ -593,6 +642,7 @@
   });
 
   $("#btn-send-text").addEventListener("click", async function () {
+    ensureAudioCtx();
     if (state.busy || $("#preview-panel").classList.contains("show")) return;
     var text = $("#text-input").value.trim();
     if (!text) {
@@ -616,15 +666,25 @@
     }
   });
 
-  $("#btn-replay").addEventListener("click", function () {
-    if (!state.lastTtsUrl || !state.lastAssistantText) {
+  $("#btn-replay").addEventListener("click", async function () {
+    ensureAudioCtx();
+    if (!state.lastTtsBuf && !state.lastTtsUrl) {
       toast("没有可重播的语音", false);
       return;
     }
-    var audio = new Audio(state.lastTtsUrl);
-    audio.play().catch(function (e) {
-      toast(e.message || "播放失败", false);
-    });
+    var ctx = state.audioCtx;
+    if (ctx && state.lastTtsBuf) {
+      try {
+        await playBufferViaCtx(ctx, state.lastTtsBuf);
+      } catch (e) {
+        toast(e.message || "播放失败", false);
+      }
+    } else if (state.lastTtsUrl) {
+      var audio = new Audio(state.lastTtsUrl);
+      audio.play().catch(function (e) {
+        toast(e.message || "播放失败", false);
+      });
+    }
   });
 
   $("#btn-clear").addEventListener("click", function () {
@@ -672,16 +732,20 @@
   async function loadCfg() {
     try {
       var c = await fetchJson("/api/voice-sim/config");
-      if (!c.openai_configured) {
-        toast("未配置 OPENAI_API_KEY", false);
+      var providerLabel = c.tts_provider === "qianwen" ? "千问 DashScope" : "OpenAI";
+      if (c.tts_provider === "qianwen" && !c.dashscope_configured) {
+        toast("未配置 DASHSCOPE_API_KEY，TTS 将无法使用", false);
+      } else if (c.tts_provider !== "qianwen" && !c.openai_configured) {
+        toast("未配置 OPENAI_API_KEY，TTS 将无法使用", false);
       } else if (c.openai_key_suspicious) {
         toast(
-          "当前 API 使用的密钥疑似占位（如 oa）。若 .env 里已是 sk-，多半是 shell 的 OPENAI_API_KEY 覆盖了 .env：在项目根执行 bash scripts/restart_local.sh 或先 unset OPENAI_API_KEY 再启动 uvicorn。",
+          "OPENAI_API_KEY 疑似占位。如已在 .env 配置，请执行 bash scripts/restart_local.sh 重启。",
           false,
         );
       }
       $("#status-log").textContent =
-        "转写: " + (c.default_stt_model || "—") + " · TTS: " + (c.default_tts_model || "—");
+        "转写: " + (c.default_stt_model || "—") +
+        " · TTS（" + providerLabel + "）: " + (c.default_tts_model || "—") + "/" + (c.default_tts_voice || "—");
     } catch (e) {
       toast(e.message || String(e), false);
     }

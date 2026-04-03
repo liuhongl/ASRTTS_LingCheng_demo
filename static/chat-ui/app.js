@@ -74,13 +74,18 @@
     try {
       const cfg = await fetchJson("/api/chat/config");
       state.defaultModel = cfg.default_model || "";
-      $("#model").placeholder = state.defaultModel || "gpt-4o-mini";
+      $("#model").placeholder = state.defaultModel || "qwen-plus";
       var pill = $("#key-pill");
-      if (cfg.openai_configured) {
-        pill.textContent = "已配置 OPENAI_API_KEY";
+      var provider = cfg.llm_provider || "openai";
+      var isQianwen = provider === "qianwen";
+      var keyOk = isQianwen ? cfg.dashscope_configured : cfg.openai_configured;
+      var keyName = isQianwen ? "DASHSCOPE_API_KEY" : "OPENAI_API_KEY";
+      var providerLabel = isQianwen ? "千问 DashScope" : "OpenAI";
+      if (keyOk) {
+        pill.textContent = "已配置 " + keyName + "（" + providerLabel + "）";
         pill.className = "pill ok";
       } else {
-        pill.textContent = "未配置密钥，无法对话";
+        pill.textContent = "未配置 " + keyName + "，无法对话";
         pill.className = "pill warn";
       }
     } catch (e) {

@@ -23,8 +23,8 @@
         <h1>提示词与多轮文本对话</h1>
         <p class="sub">
           在此编辑<strong>系统提示词</strong>，与模型进行多轮文字对话，用于快速验证话术与逻辑（不走电话、不消耗
-          SIP）。请求由后端转发至 OpenAI 兼容的 Chat Completions 接口，密钥来自服务器的
-          <code>OPENAI_API_KEY</code>。
+          SIP）。请求由后端转发至<strong>千问（DashScope）</strong>兼容接口，密钥来自服务器的
+          <code>DASHSCOPE_API_KEY</code>。
         </p>
       </header>
 
@@ -36,7 +36,7 @@
           </div>
           <div style="margin-top: 0.75rem">
             <label class="field-label" for="model">模型（可选）</label>
-            <p class="hint">留空则使用环境变量 <code>OPENAI_LLM_MODEL</code>。使用 DeepSeek 等时请配置 <code>OPENAI_BASE_URL</code>。</p>
+            <p class="hint">留空则使用服务端默认模型（当前：千问 <code>DASHSCOPE_LLM_MODEL</code>）。切换 OpenAI 时配置 <code>LLM_PROVIDER=openai</code>。</p>
             <input id="model" type="text" autocomplete="off" placeholder="加载中…" />
           </div>
         </div>

@@ -1,11 +1,14 @@
 """
-浏览器「电话模拟」：麦克风录音 → OpenAI 转写 → 已有 Chat 接口推理 → OpenAI TTS 播报。
-不经过 SIP/LiveKit，用于调试「一呼一应」话术与 OpenAI 语音链路。
+浏览器「电话模拟」：麦克风录音 → OpenAI 转写 → 已有 Chat 接口推理 → TTS 播报。
+TTS 提供方由 TTS_PROVIDER 控制：qianwen（千问 DashScope CosyVoice SDK，默认）或 openai。
+不经过 SIP/LiveKit，用于调试「一呼一应」话术与语音链路。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 from typing import Any
 
 import httpx
@@ -14,6 +17,20 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from src.config.settings import get_settings
+
+
+def _patch_ssl() -> None:
+    """macOS 系统 Python 默认证书库可能缺失，修补为 certifi 提供的证书。"""
+    if os.environ.get("SSL_CERT_FILE"):
+        return
+    try:
+        import certifi
+        os.environ["SSL_CERT_FILE"] = certifi.where()
+    except ImportError:
+        pass
+
+
+_patch_ssl()
 
 logger = logging.getLogger("api.voice_sim")
 
@@ -26,19 +43,45 @@ class SpeechRequest(BaseModel):
     """TTS 请求：将助手回复读成音频。"""
 
     text: str = Field(..., min_length=1, max_length=4096)
-    model: str | None = Field(None, description="默认使用 OPENAI_TTS_MODEL")
-    voice: str | None = Field(None, description="默认使用 OPENAI_TTS_VOICE")
+    model: str | None = Field(None, description="默认使用配置的 TTS 模型")
+    voice: str | None = Field(None, description="默认使用配置的 TTS 音色")
     speed: float | None = Field(
         None,
         ge=0.25,
         le=4.0,
-        description="语速，默认与 OPENAI_TTS_SPEED 一致",
+        description="语速，默认与配置的 TTS 语速一致",
     )
 
 
 def _openai_base() -> str:
     s = get_settings()
     return (s.openai_base_url or "https://api.openai.com/v1").rstrip("/")
+
+
+def _tts_credentials() -> tuple[str, str, str, str, float]:
+    """返回 (base_url, api_key, model, voice, speed) 根据当前 TTS_PROVIDER（仅 openai 使用）。"""
+    s = get_settings()
+    return (
+        _openai_base(),
+        s.openai_api_key or "",
+        s.openai_tts_model,
+        s.openai_tts_voice,
+        s.openai_tts_speed,
+    )
+
+
+async def _dashscope_tts(text: str, api_key: str, ws_url: str, model: str, voice: str) -> bytes:
+    """使用 DashScope SDK（CosyVoice）合成语音，在线程池中运行阻塞调用。"""
+    import dashscope
+    from dashscope.audio.tts_v2 import SpeechSynthesizer
+
+    def _sync() -> bytes:
+        dashscope.api_key = api_key
+        dashscope.base_websocket_api_url = ws_url
+        s = SpeechSynthesizer(model=model, voice=voice)
+        return s.call(text) or b""
+
+    return await asyncio.to_thread(_sync)
 
 
 @router.post("/transcribe")
@@ -102,24 +145,46 @@ async def transcribe_audio(
 
 @router.post("/speech")
 async def text_to_speech(body: SpeechRequest) -> Response:
-    """使用 OpenAI ``/v1/audio/speech`` 生成 MP3，供前端播放。"""
+    """调用 TTS 接口生成 MP3，供前端播放。TTS 提供方由 TTS_PROVIDER 控制。"""
     s = get_settings()
-    if not s.openai_api_key or not s.openai_api_key.strip():
+
+    # ── 千问 DashScope CosyVoice（SDK，WebSocket 调用）──────────────────────
+    if s.tts_provider == "qianwen":
+        api_key = (s.dashscope_api_key or "").strip()
+        if not api_key:
+            raise HTTPException(status_code=503, detail="未配置 DASHSCOPE_API_KEY，无法合成语音")
+        model = body.model or s.dashscope_tts_model
+        voice = body.voice or s.dashscope_tts_voice
+        try:
+            audio = await _dashscope_tts(
+                text=body.text.strip(),
+                api_key=api_key,
+                ws_url=s.dashscope_tts_ws_url,
+                model=model,
+                voice=voice,
+            )
+        except Exception as exc:
+            logger.exception("千问 TTS 合成失败")
+            raise HTTPException(status_code=502, detail=f"千问 TTS 错误: {exc}") from exc
+        if not audio:
+            raise HTTPException(status_code=502, detail="千问 TTS 返回空音频，请检查音色或模型名称")
+        return Response(content=audio, media_type="audio/mpeg")
+
+    # ── OpenAI TTS（REST HTTP 调用）─────────────────────────────────────────
+    _, api_key, default_model, default_voice, default_speed = _tts_credentials()
+    if not api_key.strip():
         raise HTTPException(status_code=503, detail="未配置 OPENAI_API_KEY，无法合成语音")
 
-    spd = body.speed if body.speed is not None else s.openai_tts_speed
+    spd = body.speed if body.speed is not None else default_speed
     payload = {
-        "model": body.model or s.openai_tts_model,
-        "voice": body.voice or s.openai_tts_voice,
+        "model": body.model or default_model,
+        "voice": body.voice or default_voice,
         "input": body.text.strip(),
         "response_format": "mp3",
         "speed": spd,
     }
     url = f"{_openai_base()}/audio/speech"
-    headers = {
-        "Authorization": f"Bearer {s.openai_api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
     async with httpx.AsyncClient(timeout=120.0) as client:
         try:
@@ -129,10 +194,7 @@ async def text_to_speech(body: SpeechRequest) -> Response:
             raise HTTPException(status_code=502, detail=f"无法连接 OpenAI: {exc}") from exc
 
     if resp.status_code >= 400:
-        raise HTTPException(
-            status_code=502,
-            detail=f"TTS 错误 ({resp.status_code}): {resp.text[:800]}",
-        )
+        raise HTTPException(status_code=502, detail=f"TTS 错误 ({resp.status_code}): {resp.text[:800]}")
 
     return Response(content=resp.content, media_type="audio/mpeg")
 
@@ -140,13 +202,21 @@ async def text_to_speech(body: SpeechRequest) -> Response:
 @router.get("/config")
 async def voice_sim_config() -> dict[str, Any]:
     s = get_settings()
-    key = (s.openai_api_key or "").strip()
-    suspicious = not key or key in ("oa", "oa-test", "test") or len(key) < 20
+    openai_key = (s.openai_api_key or "").strip()
+    openai_suspicious = not openai_key or openai_key in ("oa", "oa-test", "test") or len(openai_key) < 20
+
+    if s.tts_provider == "qianwen":
+        default_model, default_voice, default_speed = s.dashscope_tts_model, s.dashscope_tts_voice, s.dashscope_tts_speed
+    else:
+        _, _, default_model, default_voice, default_speed = _tts_credentials()
+
     return {
+        "tts_provider": s.tts_provider,
         "default_stt_model": s.openai_stt_model,
-        "default_tts_model": s.openai_tts_model,
-        "default_tts_voice": s.openai_tts_voice,
-        "default_tts_speed": s.openai_tts_speed,
-        "openai_configured": bool(key),
-        "openai_key_suspicious": suspicious,
+        "default_tts_model": default_model,
+        "default_tts_voice": default_voice,
+        "default_tts_speed": default_speed,
+        "openai_configured": bool(openai_key),
+        "openai_key_suspicious": openai_suspicious,
+        "dashscope_configured": bool((s.dashscope_api_key or "").strip()),
     }
